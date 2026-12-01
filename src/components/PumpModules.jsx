@@ -2048,84 +2048,57 @@ export function PartyMaster({
     [search, per]
   );
 
-  function save() {
+  async function save() {
+    const name = String(f.name || "").trim();
+    const editingId = editId === null ? null : String(editId);
+    const parties = Array.isArray(data.parties) ? data.parties : [];
 
-    const name =
-      f.name.trim();
+    if (!name) return setMsg("Party name जरूरी है.");
 
-    if (!name) {
-      return setMsg(
-        "Party name जरूरी है."
-      );
+    // Never let a stale/missing edit ID silently become a new Party.
+    const existing = editingId === null
+      ? null
+      : parties.find(p => String(p?.id ?? "") === editingId);
+    if (editingId !== null && !existing) {
+      return setMsg("❌ Edit वाली Party ID नहीं मिली। कोई नई Party नहीं बनाई गई; सूची refresh करके दोबारा Edit करें।");
     }
 
-    if (
-      data.parties.some(
-        p =>
-          p.id !== editId &&
-          p.name
-            .trim()
-            .toLowerCase() ===
-          name.toLowerCase()
-      )
-    ) {
-      return setMsg(
-        "यह party पहले से मौजूद है."
-      );
-    }
+    const normalizeName = value => String(value || "").trim().replace(/\s+/g, " ").toLocaleLowerCase();
+    const duplicate = parties.find(p =>
+      String(p?.id ?? "") !== (editingId ?? "") &&
+      normalizeName(p?.name) === normalizeName(name)
+    );
+    if (duplicate) return setMsg("यह party पहले से मौजूद है.");
 
-    if (editId !== null) {
+    const nextParties = editingId !== null
+      ? parties.map(p => String(p?.id ?? "") === editingId
+          ? { ...p, ...f, name, id: p.id }
+          : p)
+      : [...parties, { ...f, name, id: Date.now() }];
 
-      update({
-        parties:
-          data.parties.map(
-            p =>
-              p.id === editId
-                ? {
-                    ...p,
-                    ...f,
-                    name
-                  }
-                : p
-          )
-      });
-
-    } else {
-
-      update({
-        parties:[
-          ...data.parties,
-          {
-            ...f,
-            name,
-            id:Date.now()
-          }
-        ]
-      });
-
+    const result = await update({ parties: nextParties });
+    if (!result?.ok) {
+      return setMsg(`❌ Party save नहीं हुई: ${result?.reason || "Mutation rejected"}`);
     }
 
     setF(empty);
     setEditId(null);
-
-    setMsg(
-      editId !== null
-        ? "Party updated."
-        : "Party added."
-    );
+    setMsg(editingId !== null ? "✅ Party updated — existing Party ID और Ledger सुरक्षित रहे." : "✅ Party added.");
   }
 
   function edit(p) {
-
+    if (!p || p.id === undefined || p.id === null || String(p.id) === "") {
+      setMsg("❌ इस Party की ID उपलब्ध नहीं है; Edit रोक दिया गया.");
+      return;
+    }
     setF({
-      name:p.name || "",
-      mobile:p.mobile || "",
-      gst:p.gst || "",
-      address:p.address || "",
-      limit:p.limit || ""
+      name: p.name || "",
+      mobile: p.mobile || "",
+      gst: p.gst || "",
+      address: p.address || "",
+      limit: p.limit || ""
     });
-
-    setEditId(p.id);
+    setEditId(String(p.id));
     setMsg("");
   }
 
