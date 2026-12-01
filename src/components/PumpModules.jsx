@@ -2039,10 +2039,10 @@ export function PartyMaster({
       return setMsg("❌ Edit वाली Party ID नहीं मिली। कोई नई Party नहीं बनाई गई; सूची refresh करके दोबारा Edit करें।");
     }
 
-    const normalizedName = name.replace(/\\s+/g, " ").toLocaleLowerCase();
+    const normalizedName = name.replace(/\s+/g, " ").toLocaleLowerCase();
     const duplicate = parties.find(p =>
       String(p?.id ?? "") !== (editingId ?? "") &&
-      String(p?.name || "").trim().replace(/\\s+/g, " ").toLocaleLowerCase() === normalizedName
+      String(p?.name || "").trim().replace(/\s+/g, " ").toLocaleLowerCase() === normalizedName
     );
     if (duplicate) {
       return setMsg("यह party पहले से मौजूद है.");
