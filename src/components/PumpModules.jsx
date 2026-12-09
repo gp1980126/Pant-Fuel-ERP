@@ -800,20 +800,6 @@ export function FuelSale({
 
   const [msg, setMsg] =
     useState("");
-  // Read-only date-wise Credit Sale reporting controls.
-  const [reportFrom, setReportFrom] = useState(START_DATE);
-  const [reportTo, setReportTo] = useState(todayDate());
-  const [reportParty, setReportParty] = useState("ALL");
-  const reportRangeValid = isValidISODate(reportFrom) && isValidISODate(reportTo) && reportFrom >= START_DATE && reportFrom <= reportTo;
-  const reportParties = useMemo(() => {
-    const names = new Set();
-    (data.parties || []).forEach(p => { if (p?.name) names.add(String(p.name)); });
-    (data.credits || []).forEach(row => { if (row?.party) names.add(String(row.party)); });
-    (data.ledgerOpenings || []).forEach(row => { if (row?.party) names.add(String(row.party)); });
-    (data.ledgerPayments || []).forEach(row => { if (row?.party) names.add(String(row.party)); });
-    return Array.from(names).sort((a,b) => a.localeCompare(b));
-  }, [data.parties, data.credits, data.ledgerOpenings, data.ledgerPayments]);
-
 
   const existing =
     sales.some(
@@ -2524,6 +2510,20 @@ export function CreditSale({
 
   const [msg, setMsg] =
     useState("");
+
+  // Read-only date-wise Credit Sale reporting controls.
+  const [reportFrom, setReportFrom] = useState(START_DATE);
+  const [reportTo, setReportTo] = useState(todayDate());
+  const [reportParty, setReportParty] = useState("ALL");
+  const reportRangeValid = isValidISODate(reportFrom) && isValidISODate(reportTo) && reportFrom >= START_DATE && reportFrom <= reportTo;
+  const reportParties = useMemo(() => {
+    const names = new Set();
+    (data.parties || []).forEach(p => { if (p?.name) names.add(String(p.name)); });
+    (data.credits || []).forEach(row => { if (row?.party) names.add(String(row.party)); });
+    (data.ledgerOpenings || []).forEach(row => { if (row?.party) names.add(String(row.party)); });
+    (data.ledgerPayments || []).forEach(row => { if (row?.party) names.add(String(row.party)); });
+    return Array.from(names).sort((a,b) => a.localeCompare(b));
+  }, [data.parties, data.credits, data.ledgerOpenings, data.ledgerPayments]);
 
   // Lubricant products come from uploaded/saved purchase bills.
   const lubricantProductOptions = useMemo(() => {
