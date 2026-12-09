@@ -2666,7 +2666,10 @@ export function CreditSale({
       const sales = rupee(partySales.reduce((sum,row) => sum + rupee(row.amount), 0));
       const received = rupee(partyReceipts.reduce((sum,row) => sum + rupee(row.amount), 0));
       return { party: name, opening, sales, received, closing: rupee(opening + sales - received) };
-    }).filter(row => row.opening !== 0 || row.sales !== 0 || row.received !== 0);
+    // In the selected-period summary, show only parties with activity
+    // inside the inclusive From/To range. Carry their pre-period balance
+    // forward as Opening, but do not list inactive parties just for old dues.
+    }).filter(row => row.sales !== 0 || row.received !== 0);
     const includedNames = new Set(names);
     const details = credits.filter(row => includedNames.has(row.party) && row.date >= reportFrom && row.date <= reportTo)
       .slice().sort((a,b) => String(a.date).localeCompare(String(b.date)) || String(a.parchiNo || "").localeCompare(String(b.parchiNo || "")));
