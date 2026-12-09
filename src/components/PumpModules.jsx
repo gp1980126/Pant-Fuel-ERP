@@ -2511,6 +2511,20 @@ export function CreditSale({
   const [msg, setMsg] =
     useState("");
 
+  // Read-only date-wise Credit Sale reporting controls.
+  const [reportFrom, setReportFrom] = useState(START_DATE);
+  const [reportTo, setReportTo] = useState(todayDate());
+  const [reportParty, setReportParty] = useState("ALL");
+  const reportRangeValid = isValidISODate(reportFrom) && isValidISODate(reportTo) && reportFrom >= START_DATE && reportFrom <= reportTo;
+  const reportParties = useMemo(() => {
+    const names = new Set();
+    (data.parties || []).forEach(p => { if (p?.name) names.add(String(p.name)); });
+    (data.credits || []).forEach(row => { if (row?.party) names.add(String(row.party)); });
+    (data.ledgerOpenings || []).forEach(row => { if (row?.party) names.add(String(row.party)); });
+    (data.ledgerPayments || []).forEach(row => { if (row?.party) names.add(String(row.party)); });
+    return Array.from(names).sort((a,b) => a.localeCompare(b));
+  }, [data.parties, data.credits, data.ledgerOpenings, data.ledgerPayments]);
+
   // Lubricant products come from uploaded/saved purchase bills.
   const lubricantProductOptions = useMemo(() => {
     const map = new Map();
@@ -2626,6 +2640,98 @@ export function CreditSale({
     const body=data.credits.slice().reverse().map(c=>`<tr><td>${c.date||""}</td><td>${c.parchiNo||""}</td><td>${c.party||""}</td><td>${c.vehicle||""}</td><td>${c.fuel||""}</td><td>${c.productName||"—"}</td><td>${n(c.qty).toFixed(c.fuel==="CNG"?3:2)}</td><td>${money(n(c.rate ?? (n(c.amount)/Math.max(n(c.qty),1))))}</td><td>${moneyRupee(c.amount)}</td></tr>`).join("");
     const w=window.open("","_blank"); if(!w){alert("Print window blocked है. Browser में pop-up allow करें.");return;}
     w.document.write(`<!doctype html><html><head><title>Credit Sale Register</title><style>body{font-family:Arial;margin:20px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #555;padding:6px;font-size:11px}th{background:#eee}</style></head><body><h1>SATAT FILLING STATION</h1><h2>Credit Sale Register</h2><table><thead><tr><th>Date</th><th>Parchi No</th><th>Party</th><th>Vehicle</th><th>Fuel</th><th>Product</th><th>Qty</th><th>Rate (GST Incl.)</th><th>Amount (GST Incl.)</th></tr></thead><tbody>${body}</tbody></table></body></html>`); w.document.close();
+  }
+
+
+  const reportData = useMemo(() => {
+    if (!reportRangeValid) return { summary: [], details: [], singleRows: [], totals: { opening: 0, sales: 0, received: 0, closing: 0 } };
+    const credits = ledgerCreditRows(data.credits || []);
+    const payments = Array.isArray(data.ledgerPayments) ? data.ledgerPayments : [];
+    const openings = Array.isArray(data.ledgerOpenings) ? data.ledgerOpenings : [];
+    const names = reportParty === "ALL" ? reportParties : reportParties.filter(name => name === reportParty);
+    const openingFor = name => {
+      const opening = openings.find(row => row.party === name) || null;
+      let balance = opening ? (opening.type === "CREDIT" ? -rupee(opening.amount) : rupee(opening.amount)) : 0;
+      const baseDate = String(opening?.date || START_DATE);
+      credits.filter(row => row.party === name && String(row.date || "") >= baseDate && String(row.date || "") < reportFrom)
+        .forEach(row => { balance += rupee(row.amount); });
+      payments.filter(row => row.party === name && String(row.date || "") >= baseDate && String(row.date || "") < reportFrom)
+        .forEach(row => { balance -= rupee(row.amount); });
+      return rupee(balance);
+    };
+    const summary = names.map(name => {
+      const opening = openingFor(name);
+      const partySales = credits.filter(row => row.party === name && row.date >= reportFrom && row.date <= reportTo);
+      const partyReceipts = payments.filter(row => row.party === name && row.date >= reportFrom && row.date <= reportTo);
+      const sales = rupee(partySales.reduce((sum,row) => sum + rupee(row.amount), 0));
+      const received = rupee(partyReceipts.reduce((sum,row) => sum + rupee(row.amount), 0));
+      return { party: name, opening, sales, received, closing: rupee(opening + sales - received) };
+    // In the selected-period summary, show only parties with activity
+    // inside the inclusive From/To range. Carry their pre-period balance
+    // forward as Opening, but do not list inactive parties just for old dues.
+    }).filter(row => row.sales !== 0 || row.received !== 0);
+    const includedNames = new Set(names);
+    const details = credits.filter(row => includedNames.has(row.party) && row.date >= reportFrom && row.date <= reportTo)
+      .slice().sort((a,b) => String(a.date).localeCompare(String(b.date)) || String(a.parchiNo || "").localeCompare(String(b.parchiNo || "")));
+    const singleRows = [];
+    if (reportParty !== "ALL") {
+      let balance = openingFor(reportParty);
+      singleRows.push({ date: reportFrom, type: "Opening Balance", parchiNo: "", vehicle: "", fuel: "", qty: 0, debit: balance > 0 ? balance : 0, credit: balance < 0 ? -balance : 0, balance });
+      const events = [
+        ...credits.filter(row => row.party === reportParty && row.date >= reportFrom && row.date <= reportTo)
+          .map(row => ({ date: row.date, type: "Credit Sale", parchiNo: row.parchiNo || "", vehicle: row.vehicle || "", fuel: row.fuel || "", productName: row.productName || "", qty: n(row.qty), debit: rupee(row.amount), credit: 0, sort: 0 })),
+        ...payments.filter(row => row.party === reportParty && row.date >= reportFrom && row.date <= reportTo)
+          .map(row => ({ date: row.date, type: "Payment Received", parchiNo: "", vehicle: "", fuel: "", productName: row.note || row.mode || "", qty: 0, debit: 0, credit: rupee(row.amount), sort: 1 }))
+      ].sort((a,b) => String(a.date).localeCompare(String(b.date)) || a.sort-b.sort);
+      events.forEach((event,index) => {
+        balance = rupee(balance + event.debit - event.credit);
+        singleRows.push({ ...event, balance, id: index });
+      });
+    }
+    const totals = summary.reduce((t,row) => ({
+      opening: rupee(t.opening + row.opening),
+      sales: rupee(t.sales + row.sales),
+      received: rupee(t.received + row.received),
+      closing: rupee(t.closing + row.closing)
+    }), { opening: 0, sales: 0, received: 0, closing: 0 });
+    return { summary, details, singleRows, totals };
+  }, [data.credits, data.ledgerPayments, data.ledgerOpenings, reportFrom, reportTo, reportParty, reportParties, reportRangeValid]);
+
+  function exportDatewiseCreditCsv() {
+    if (!reportRangeValid) return setMsg("Report के लिए सही From और To Date चुनें।");
+    const esc = value => '"' + String(value ?? "").replace(/"/g, '""') + '"';
+    const rows = reportParty === "ALL"
+      ? [
+          ["SATAT FILLING STATION"], ["All Party Credit Sale Report", reportFrom, reportTo],
+          ["Party", "Opening", "Credit Sale", "Payment Received", "Closing Outstanding"],
+          ...reportData.summary.map(row => [row.party,row.opening,row.sales,row.received,row.closing]),
+          ["TOTAL",reportData.totals.opening,reportData.totals.sales,reportData.totals.received,reportData.totals.closing],
+          [], ["Sale Details"], ["Date","Parchi No","Party","Vehicle","Fuel/Product","Qty","Rate","Amount"],
+          ...reportData.details.map(row => [row.date,row.parchiNo,row.party,row.vehicle,row.fuel === "LUBRICANT" ? row.productName : row.fuel,n(row.qty),n(row.rate),n(row.amount)])
+        ]
+      : [
+          ["SATAT FILLING STATION"], ["Single Party Credit Sale Report",reportParty,reportFrom,reportTo],
+          ["Date","Type","Parchi No","Vehicle","Fuel/Product","Qty","Debit","Credit","Balance"],
+          ...reportData.singleRows.map(row => [row.date,row.type,row.parchiNo,row.vehicle,row.fuel || row.productName,n(row.qty),n(row.debit),n(row.credit),n(row.balance)])
+        ];
+    const csv = rows.map(row => row.map(esc).join(",")).join("\n");
+    const blob = new Blob(["\\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob); const link = document.createElement("a");
+    link.href = url; link.download = `Credit_Sale_${reportParty === "ALL" ? "All_Parties" : "Single_Party"}_${reportFrom}_to_${reportTo}.csv`;
+    document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(url);
+  }
+
+  function printDatewiseCreditReport() {
+    if (!reportRangeValid) return setMsg("Report के लिए सही From और To Date चुनें।");
+    const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[ch]));
+    const table = (headers, rows) => `<table><thead><tr>${headers.map(h => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.map(row => `<tr>${row.map(cell => `<td>${esc(cell)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+    const content = reportParty === "ALL"
+      ? `<h2>All Party Credit Sale Report</h2><p>From: ${esc(reportFrom)} &nbsp; To: ${esc(reportTo)}</p>${table(["Party","Opening","Credit Sale","Payment Received","Closing Outstanding"],reportData.summary.map(row => [row.party,moneyRupee(row.opening),moneyRupee(row.sales),moneyRupee(row.received),moneyRupee(row.closing)]))}<p><b>Totals:</b> Opening ${moneyRupee(reportData.totals.opening)} | Sales ${moneyRupee(reportData.totals.sales)} | Received ${moneyRupee(reportData.totals.received)} | Closing ${moneyRupee(reportData.totals.closing)}</p><h3>Sale Details</h3>${table(["Date","Parchi No","Party","Vehicle","Fuel/Product","Qty","Rate","Amount"],reportData.details.map(row => [row.date,row.parchiNo,row.party,row.vehicle,row.fuel === "LUBRICANT" ? row.productName : row.fuel,n(row.qty),money(n(row.rate)),moneyRupee(row.amount)]))}`
+      : `<h2>Single Party Credit Sale Report</h2><p>Party: ${esc(reportParty)} | From: ${esc(reportFrom)} | To: ${esc(reportTo)}</p>${table(["Date","Type","Parchi No","Vehicle","Fuel/Product","Qty","Debit","Credit","Balance"],reportData.singleRows.map(row => [row.date,row.type,row.parchiNo,row.vehicle,row.fuel || row.productName,n(row.qty),moneyRupee(row.debit),moneyRupee(row.credit),moneyRupee(row.balance)]))}`;
+    const w = window.open("", "_blank");
+    if (!w) return setMsg("Print window blocked है। Browser में pop-up allow करें।");
+    w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Credit Sale Date-wise Report</title><style>body{font-family:Arial;margin:20px;color:#111}table{width:100%;border-collapse:collapse;margin:12px 0}th,td{border:1px solid #555;padding:6px;font-size:11px;text-align:left}th{background:#eee}h1{font-size:20px}h2{font-size:17px}@media print{button{display:none}}</style></head><body><h1>SATAT FILLING STATION</h1>${content}<p>Printed: ${esc(new Date().toLocaleString("en-IN"))}</p><button onclick="window.print()">Print / Save PDF</button></body></html>`);
+    w.document.close();
   }
 
   function printLubricantSaleBill(c) {
@@ -2963,6 +3069,47 @@ export function CreditSale({
           <button type="button" className="btn" onClick={exportCreditExcel}>📊 Excel</button>
           <button type="button" className="btn" onClick={shareCreditWhatsApp}>💬 WhatsApp</button>
         </div>
+      </section>
+
+
+      <section className="panel" style={{ marginTop: 18 }}>
+        <h2>Credit Sale — Date-wise Reports</h2>
+        <div className="form">
+          <Field label="From Date">
+            <input type="date" min={START_DATE} value={reportFrom} onChange={e => setReportFrom(e.target.value)} />
+          </Field>
+          <Field label="To Date">
+            <input type="date" min={START_DATE} value={reportTo} onChange={e => setReportTo(e.target.value)} />
+          </Field>
+          <Field label="Report Type / Party">
+            <select value={reportParty} onChange={e => setReportParty(e.target.value)}>
+              <option value="ALL">All Parties</option>
+              {reportParties.map(name => <option key={name} value={name}>{name}</option>)}
+            </select>
+          </Field>
+        </div>
+        {!reportRangeValid ? <div className="notice">कृपया सही Date Range चुनें। From Date, To Date से बाद की नहीं हो सकती।</div> : <>
+          <div className="actions">
+            <button type="button" className="btn" onClick={printDatewiseCreditReport}>🖨️ Print / Save PDF</button>
+            <button type="button" className="btn" onClick={exportDatewiseCreditCsv}>📊 Export CSV / Excel</button>
+          </div>
+          {reportParty === "ALL" ? <>
+            <h3>All Party Summary</h3>
+            <Table headers={["Party","Opening","Credit Sale","Payment Received","Closing Outstanding"]}
+              rows={reportData.summary.map(row => [row.party,moneyRupee(row.opening),moneyRupee(row.sales),moneyRupee(row.received),moneyRupee(row.closing)])} />
+            <p><b>Totals:</b> Opening {moneyRupee(reportData.totals.opening)} | Sales {moneyRupee(reportData.totals.sales)} | Received {moneyRupee(reportData.totals.received)} | Closing {moneyRupee(reportData.totals.closing)}</p>
+            <h3>Credit Sale Details ({reportData.details.length})</h3>
+            <Table headers={["Date","Parchi No","Party","Vehicle","Fuel/Product","Qty","Rate","Amount"]}
+              rows={reportData.details.map(row => [row.date,row.parchiNo,row.party,row.vehicle,row.fuel === "LUBRICANT" ? row.productName : row.fuel,n(row.qty),money(n(row.rate)),moneyRupee(row.amount)])} />
+          </> : <>
+            <h3>{reportParty} — Party Statement</h3>
+            <Table headers={["Date","Type","Parchi No","Vehicle","Fuel/Product","Qty","Debit","Credit","Running Balance"]}
+              rows={reportData.singleRows.map(row => [row.date,row.type,row.parchiNo,row.vehicle,row.fuel || row.productName,n(row.qty),moneyRupee(row.debit),moneyRupee(row.credit),moneyRupee(row.balance)])} />
+            <p><b>Closing Outstanding:</b> {moneyRupee(reportData.singleRows.length ? reportData.singleRows[reportData.singleRows.length-1].balance : 0)}</p>
+          </>}
+          {reportParty === "ALL" && reportData.summary.length === 0 && <p>इस अवधि में कोई Credit Sale, Payment या Opening Balance नहीं मिला।</p>}
+          {reportParty !== "ALL" && reportData.singleRows.length === 1 && reportData.singleRows[0].debit === 0 && reportData.singleRows[0].credit === 0 && <p>इस अवधि में कोई transaction नहीं मिला।</p>}
+        </>}
       </section>
 
      <section
